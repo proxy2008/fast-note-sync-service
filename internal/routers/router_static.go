@@ -197,9 +197,38 @@ func registerShareRoutes(r *gin.Engine, frontendFiles embed.FS, appContainer *ap
 	frontendShareContent, _ := frontendFiles.ReadFile("frontend/share.html")
 	apiUrl := cfg.Server.ExtApiUrl
 
-	r.GET("/share/:side/:token", func(c *gin.Context) {
-		renderHTMLWithAPI(c, frontendShareContent, apiUrl)
-	})
+	// Share page handler: branch on the share's render_mode.
+	//   md   (default) → serve the markdown viewer SPA (unchanged behavior)
+	//   html           → server-render a standalone, sanitized HTML document
+	//   invalid/expired/revoked → generic error page
+	// The handler also accepts POST so the html-mode password form can submit
+	// back to the same URL.
+	//
+	// 分享页处理器：按分享的 render_mode 分支。
+	//   md（默认）→ 提供 markdown 查看 SPA（行为不变）
+	//   html      → 服务端渲染独立的、已净化的 HTML 文档
+	//   无效/过期/已撤销 → 通用错误页
+	// 处理器同时接受 POST，以便 html 模式的密码表单提交回同一 URL。
+	shareHandler := func(c *gin.Context) {
+		token := c.Param("token")
+
+		mode, ok := appContainer.ShareService.GetShareRenderMode(c.Request.Context(), token)
+		if !ok {
+			renderShareErrorPage(c)
+			return
+		}
+		if mode != "html" {
+			// Markdown viewer SPA — existing behavior.
+			// Markdown 查看 SPA — 现有行为。
+			renderHTMLWithAPI(c, frontendShareContent, apiUrl)
+			return
+		}
+
+		serveShareHtmlMode(c, appContainer, token)
+	}
+
+	r.GET("/share/:side/:token", shareHandler)
+	r.POST("/share/:side/:token", shareHandler)
 }
 
 // renderHTMLWithAPI injects API_URL into HTML

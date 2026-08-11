@@ -25,6 +25,7 @@ type UserShare struct {
 	ResType      string              `json:"res_type"`       // 资源类型: note, file
 	ResID        int64               `json:"res_id"`         // 资源 ID (note.id 或 file.id)
 	Resources    map[string][]string `json:"res"`            // 资源授权列表 (JSON: {"note":["id1"],"file":["id2"]})
+	RenderMode   string              `json:"renderMode"`     // 渲染模式: md (markdown 查看页) 或 html (服务端渲染 HTML)
 	Status       int64               `json:"status"`         // 状态: 1-有效, 2-已撤销
 	ViewCount    int64               `json:"view_count"`     // 统计：访问次数
 	LastViewedAt time.Time           `json:"last_viewed_at"` // 统计：最后访问时间
@@ -53,6 +54,12 @@ type UserShareRepository interface {
 	// ListActiveNoteResIDs returns note res_ids for all active shares of a user
 	// ListActiveNoteResIDs 返回该用户所有有效分享中 res_type='note' 的 res_id 列表
 	ListActiveNoteResIDs(ctx context.Context, uid int64) ([]int64, error)
+
+	// ListActiveFileResIDs returns file res_ids for all active shares of a user
+	// (used to mark shared .html files in the client explorer).
+	// ListActiveFileResIDs 返回该用户所有有效分享中 res_type='file' 的 res_id 列表
+	// （用于在客户端文件管理器中标记已分享的 .html 文件）。
+	ListActiveFileResIDs(ctx context.Context, uid int64) ([]int64, error)
 
 	// ListChangedNoteResIDs returns res_ids of note shares whose status changed after since,
 	// split into active (added) and revoked (removed) slices.

@@ -81,7 +81,7 @@ func TestShareHandler_Create_Success(t *testing.T) {
 		Token: "share_token",
 	}
 
-	mockSvc.On("ShareGenerate", mock.Anything, int64(1), "main", "test.md", "hash_123", "", int64(0)).
+	mockSvc.On("ShareGenerate", mock.Anything, int64(1), "main", "test.md", "hash_123", "", int64(0), "").
 		Return(mockData, nil)
 
 	handler := newTestShareHandler(mockSvc, nil)

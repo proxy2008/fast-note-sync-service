@@ -22,8 +22,8 @@ type MockShareService struct {
 // 编译期确保 MockShareService 实现了 service.ShareService 接口。
 var _ service.ShareService = (*MockShareService)(nil)
 
-func (m *MockShareService) ShareGenerate(ctx context.Context, uid int64, vaultName string, path string, pathHash string, password string, expireAt int64) (*dto.ShareCreateResponse, error) {
-	args := m.Called(ctx, uid, vaultName, path, pathHash, password, expireAt)
+func (m *MockShareService) ShareGenerate(ctx context.Context, uid int64, vaultName string, path string, pathHash string, password string, expireAt int64, renderMode string) (*dto.ShareCreateResponse, error) {
+	args := m.Called(ctx, uid, vaultName, path, pathHash, password, expireAt, renderMode)
 	if v := args.Get(0); v != nil {
 		return v.(*dto.ShareCreateResponse), args.Error(1)
 	}
@@ -58,6 +58,19 @@ func (m *MockShareService) GetSharedFile(ctx context.Context, shareToken string,
 func (m *MockShareService) GetSharedFileInfo(ctx context.Context, shareToken string, fileID int64, password string) (string, string, int64, string, string, error) {
 	args := m.Called(ctx, shareToken, fileID, password)
 	return args.String(0), args.String(1), args.Get(2).(int64), args.String(3), args.String(4), args.Error(5)
+}
+
+func (m *MockShareService) RenderSharedHtml(ctx context.Context, shareToken string, password string) (*dto.HtmlRenderResult, error) {
+	args := m.Called(ctx, shareToken, password)
+	if v := args.Get(0); v != nil {
+		return v.(*dto.HtmlRenderResult), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+
+func (m *MockShareService) GetShareRenderMode(ctx context.Context, shareToken string) (string, bool) {
+	args := m.Called(ctx, shareToken)
+	return args.String(0), args.Bool(1)
 }
 
 func (m *MockShareService) RecordView(uid int64, id int64) {
@@ -101,6 +114,14 @@ func (m *MockShareService) StopShareByPath(ctx context.Context, uid int64, vault
 }
 
 func (m *MockShareService) GetActiveNotePathsByVault(ctx context.Context, uid int64, vaultName string) ([]string, error) {
+	args := m.Called(ctx, uid, vaultName)
+	if v := args.Get(0); v != nil {
+		return v.([]string), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+
+func (m *MockShareService) GetActiveFilePathsByVault(ctx context.Context, uid int64, vaultName string) ([]string, error) {
 	args := m.Called(ctx, uid, vaultName)
 	if v := args.Get(0); v != nil {
 		return v.([]string), args.Error(1)

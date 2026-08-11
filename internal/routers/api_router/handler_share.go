@@ -60,7 +60,7 @@ func (h *ShareHandler) Create(c *gin.Context) {
 
 	// Call service layer to generate Token (automatically identify type and resolve associated resources)
 	// 调用服务层生成 Token (自动识别类型及解析关联资源)
-	shareRes, err := h.App.ShareService.ShareGenerate(ctx, uid, params.Vault, params.Path, params.PathHash, params.Password, params.ExpireAt)
+	shareRes, err := h.App.ShareService.ShareGenerate(ctx, uid, params.Vault, params.Path, params.PathHash, params.Password, params.ExpireAt, params.RenderMode)
 	if err != nil {
 		if cObj, ok := err.(*code.Code); ok {
 			response.ToResponse(cObj)
@@ -238,6 +238,7 @@ func (h *ShareHandler) Query(c *gin.Context) {
 		ExpiresAt:  share.ExpiresAt,
 		ShortLink:  share.ShortLink,
 		IsPassword: share.Password != "",
+		RenderMode: share.RenderMode,
 		BaseUrl:    h.getShareBaseUrl(c),
 	}))
 }
@@ -434,7 +435,37 @@ func (h *ShareHandler) NoteSharePaths(c *gin.Context) {
 	response.ToResponse(code.Success.WithData(paths))
 }
 
-// logError records error log, including Trace ID
+// FileSharePaths returns active shared file paths for a vault
+// FileSharePaths 返回指定 vault 下有效分享的文件路径列表，供前端标记已分享的 .html 文件
+// @Summary Get active shared file paths
+// @Tags Share
+// @Security UserAuthToken
+// @Param vault query string true "Vault name"
+// @Success 200 {object} pkgapp.Res{data=[]string} "Success"
+// @Router /api/shares/file-paths [get]
+func (h *ShareHandler) FileSharePaths(c *gin.Context) {
+	response := pkgapp.NewResponse(c)
+	vault := c.Query("vault")
+	if vault == "" {
+		response.ToResponse(code.ErrorInvalidParams)
+		return
+	}
+
+	uid := pkgapp.GetUID(c)
+	ctx := c.Request.Context()
+
+	paths, err := h.App.ShareService.GetActiveFilePathsByVault(ctx, uid, vault)
+	if err != nil {
+		if cObj, ok := err.(*code.Code); ok {
+			response.ToResponse(cObj)
+		} else {
+			response.ToResponse(code.Failed.WithDetails(err.Error()))
+		}
+		return
+	}
+
+	response.ToResponse(code.Success.WithData(paths))
+}
 // logError 记录错误日志，包含 Trace ID
 func (h *ShareHandler) logError(ctx context.Context, method string, err error) {
 	traceID := middleware.GetTraceID(ctx)

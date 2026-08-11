@@ -19,6 +19,7 @@ type UserShare struct {
 	ResType      string     `gorm:"column:res_type;type:varchar(255);not null;index:idx_user_share_res_type_id,priority:1;default:''" json:"resType" form:"resType"`
 	ResID        int64      `gorm:"column:res_id;index:idx_user_share_res_type_id,priority:2;default:0" json:"resId" form:"resId"`
 	Res          string     `gorm:"column:res;type:TEXT;default:''" json:"res" form:"res"`
+	RenderMode   string     `gorm:"column:render_mode;type:varchar(16);default:'md'" json:"renderMode" form:"renderMode"` // Render mode: md (markdown viewer) or html (server-rendered HTML) // 渲染模式：md（markdown 查看页）或 html（服务端渲染 HTML）
 	Status       int64      `gorm:"column:status;default:0" json:"status" form:"status"`
 	ViewCount    int64      `gorm:"column:view_count;default:0" json:"viewCount" form:"viewCount"`
 	LastViewedAt time.Time  `gorm:"column:last_viewed_at" json:"lastViewedAt" form:"lastViewedAt"`

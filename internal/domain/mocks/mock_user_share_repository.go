@@ -101,6 +101,14 @@ func (m *MockUserShareRepository) ListActiveNoteResIDs(ctx context.Context, uid 
 	return args.Get(0).([]int64), args.Error(1)
 }
 
+func (m *MockUserShareRepository) ListActiveFileResIDs(ctx context.Context, uid int64) ([]int64, error) {
+	args := m.Called(ctx, uid)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]int64), args.Error(1)
+}
+
 func (m *MockUserShareRepository) ListChangedNoteResIDs(ctx context.Context, uid int64, since time.Time) (active []int64, revoked []int64, err error) {
 	args := m.Called(ctx, uid, since)
 	var a, r []int64

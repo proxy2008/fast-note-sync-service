@@ -73,7 +73,7 @@ var htmlMediaRegexes = []*regexp.Regexp{
 type ShareService interface {
 	// ShareGenerate generates and stores share token
 	// ShareGenerate 生成并存储分享 Token
-	ShareGenerate(ctx context.Context, uid int64, vaultName string, path string, pathHash string, password string, expireAt int64) (*dto.ShareCreateResponse, error)
+	ShareGenerate(ctx context.Context, uid int64, vaultName string, path string, pathHash string, password string, expireAt int64, renderMode string) (*dto.ShareCreateResponse, error)
 
 	// VerifyShare verifies share token and its status
 	// VerifyShare 验证分享 Token 及其状态
@@ -90,6 +90,29 @@ type ShareService interface {
 	// GetSharedFileInfo retrieves shared file metadata and path for zero-copy download
 	// GetSharedFileInfo 获取分享文件的元数据和路径，用于零拷贝下载
 	GetSharedFileInfo(ctx context.Context, shareToken string, fileID int64, password string) (savePath string, contentType string, mtime int64, etag string, fileName string, err error)
+
+	// RenderSharedHtml server-renders a share whose render_mode is "html":
+	// resolves the shared note (markdown→HTML via goldmark) or .html file,
+	// rewrites local attachment references to authorized /api/share/file URLs,
+	// replaces unresolved local references with placeholders, and sanitizes the
+	// result with bluemonday. Used by the /share/:id/:token page route.
+	//
+	// RenderSharedHtml 服务端渲染 render_mode 为 "html" 的分享：
+	// 解析分享的笔记（经 goldmark 将 markdown 转为 HTML）或 .html 文件，
+	// 把本地附件引用改写为带授权的 /api/share/file URL，将未同步的本地引用
+	// 替换为占位提示，再用 bluemonday 净化结果。供 /share/:id/:token 页面路由使用。
+	RenderSharedHtml(ctx context.Context, shareToken string, password string) (*dto.HtmlRenderResult, error)
+
+	// GetShareRenderMode returns the render mode ("md" or "html") of a valid,
+	// accessible share without loading resource content. ok is false when the
+	// token is invalid/expired or the share record is missing/revoked/expired.
+	// The page route uses this to branch between the SPA (md) and server render
+	// (html) cheaply.
+	//
+	// GetShareRenderMode 返回有效且可访问分享的渲染模式（"md" 或 "html"），
+	// 不加载资源内容。token 非法/过期或分享记录缺失/已撤销/已过期时 ok 为 false。
+	// 页面路由据此低成本地在 SPA（md）与服务端渲染（html）间分支。
+	GetShareRenderMode(ctx context.Context, shareToken string) (mode string, ok bool)
 
 	// RecordView aggregates access statistics in memory
 	// RecordView 在内存中聚合访问统计
@@ -122,6 +145,12 @@ type ShareService interface {
 	// GetActiveNotePathsByVault returns active shared note paths for a vault
 	// GetActiveNotePathsByVault 返回指定 vault 下所有有效分享的笔记路径列表
 	GetActiveNotePathsByVault(ctx context.Context, uid int64, vaultName string) ([]string, error)
+
+	// GetActiveFilePathsByVault returns active shared file paths for a vault
+	// (used to mark shared .html files in the client explorer).
+	// GetActiveFilePathsByVault 返回指定 vault 下所有有效分享的文件路径列表
+	// （用于在客户端文件管理器中标记已分享的 .html 文件）。
+	GetActiveFilePathsByVault(ctx context.Context, uid int64, vaultName string) ([]string, error)
 
 	// Shutdown shuts down the service and flushes remaining data
 	// Shutdown 关闭服务并同步最后的数据
@@ -178,9 +207,25 @@ func NewShareService(repo domain.UserShareRepository, tokenManager pkgapp.TokenM
 	return s
 }
 
-// ShareGenerate generates and stores share token
-// ShareGenerate 生成并存储分享 Token
-func (s *shareService) ShareGenerate(ctx context.Context, uid int64, vaultName string, path string, pathHash string, password string, expireAt int64) (*dto.ShareCreateResponse, error) {
+// ShareGenerate generates and stores share token.
+//
+// Type detection is now three-way by extension:
+//   .md          → note resource; renderMode "md" by default, or "html" when
+//                  the client requests server-rendered markdown→HTML (F2).
+//   .html / .htm → file resource; renderMode forced to "html" (rendered page,
+//                  not a download); embedded local media refs are resolved and
+//                  authorized just like note attachments.
+//   anything else→ file resource; renderMode "" (binary download, unchanged).
+//
+// ShareGenerate 生成并存储分享 Token。
+//
+// 类型识别现按扩展名三分支：
+//   .md          → note 资源；renderMode 默认 "md"，或客户端请求服务端
+//                  markdown→HTML 渲染时为 "html"（F2）。
+//   .html / .htm → file 资源；renderMode 强制为 "html"（渲染页面而非下载）；
+//                  内嵌的本地媒体引用像笔记附件一样被解析并授权。
+//   其他         → file 资源；renderMode 为 ""（二进制下载，行为不变）。
+func (s *shareService) ShareGenerate(ctx context.Context, uid int64, vaultName string, path string, pathHash string, password string, expireAt int64, renderMode string) (*dto.ShareCreateResponse, error) {
 	// 1. Get VaultID
 	// 1. 获取 VaultID
 	vault, err := s.vaultRepo.GetByName(ctx, vaultName, uid)
@@ -192,18 +237,31 @@ func (s *shareService) ShareGenerate(ctx context.Context, uid int64, vaultName s
 	var resolvedResources = make(map[string][]string)
 	var mainID int64
 	var mainType string
+	var resolvedRenderMode string
 
-	// 2. Determine type based on suffix
-	// 2. 根据后缀判定类型
-	isNote := strings.HasSuffix(strings.ToLower(path), ".md")
+	// 2. Determine type and render mode based on suffix
+	// 2. 根据后缀判定类型与渲染模式
+	lowerPath := strings.ToLower(path)
+	isNote := strings.HasSuffix(lowerPath, ".md")
+	isHtmlFile := strings.HasSuffix(lowerPath, ".html") || strings.HasSuffix(lowerPath, ".htm")
 
-	if isNote {
+	switch {
+	case isNote:
 		// Try looking up as Note
 		// 尝试作为 Note 查找
 		note, err := s.noteRepo.GetByPathHash(ctx, pathHash, vaultID, uid)
 		if err == nil && note != nil && note.Action != domain.NoteActionDelete {
 			mainID = note.ID
 			mainType = "note"
+			// F2: a note may be shared as server-rendered HTML when the client
+			// explicitly requests it; otherwise the default markdown viewer.
+			// F2：当客户端显式请求时，笔记可作为服务端渲染 HTML 分享；否则为
+			// 默认 markdown 查看页。
+			if strings.EqualFold(renderMode, "html") {
+				resolvedRenderMode = "html"
+			} else {
+				resolvedRenderMode = "md"
+			}
 			noteIDStr := strconv.FormatInt(note.ID, 10)
 			resolvedResources["note"] = []string{noteIDStr}
 			fileRefs, err := s.resolveSharedNoteFiles(ctx, uid, note.VaultID, note.Path, note.Content)
@@ -222,9 +280,40 @@ func (s *shareService) ShareGenerate(ctx context.Context, uid int64, vaultName s
 		} else {
 			return nil, code.ErrorNoteNotFound.WithDetails("note not found: " + path)
 		}
-	} else {
-		// Try looking up as File
-		// 尝试作为 File 查找
+
+	case isHtmlFile:
+		// Look up as File and force HTML rendering.
+		// 作为 File 查找，并强制 HTML 渲染。
+		file, err := s.fileRepo.GetByPathHash(ctx, pathHash, vaultID, uid)
+		if err == nil && file != nil && file.Action != domain.FileActionDelete {
+			mainID = file.ID
+			mainType = "file"
+			resolvedRenderMode = "html"
+			fileIDStr := strconv.FormatInt(file.ID, 10)
+			resolvedResources["file"] = []string{fileIDStr}
+			// Resolve local media references embedded in the HTML so they are
+			// authorized up-front (re-resolved at render time as well).
+			// 解析 HTML 内嵌的本地媒体引用，使其预先获得授权（渲染时也会再次解析）。
+			if content, rerr := os.ReadFile(file.SavePath); rerr == nil {
+				fileRefs, ferr := s.resolveSharedNoteFiles(ctx, uid, file.VaultID, file.Path, string(content))
+				if ferr != nil {
+					s.logger.Warn("ShareGenerate html resolveSharedNoteFiles failed", zap.Error(ferr), zap.String("filePath", file.Path))
+				} else {
+					for _, fr := range fileRefs {
+						frIDStr := strconv.FormatInt(fr.ID, 10)
+						if !util.Inarray(resolvedResources["file"], frIDStr) {
+							resolvedResources["file"] = append(resolvedResources["file"], frIDStr)
+						}
+					}
+				}
+			}
+		} else {
+			return nil, code.ErrorFileNotFound.WithDetails("file not found: " + path)
+		}
+
+	default:
+		// Try looking up as File (generic attachment → binary download)
+		// 尝试作为 File 查找（普通附件 → 二进制下载）
 		file, err := s.fileRepo.GetByPathHash(ctx, pathHash, vaultID, uid)
 		if err == nil && file != nil && file.Action != domain.FileActionDelete {
 			mainID = file.ID
@@ -257,15 +346,16 @@ func (s *shareService) ShareGenerate(ctx context.Context, uid int64, vaultName s
 	}
 
 	share := &domain.UserShare{
-		UID:       uid,
-		ResType:   mainType,
-		ResID:     mainID,
-		Resources: resolvedResources,
-		Status:    1,
-		ExpiresAt: expiresAt,
-		Password:  pwdHash,
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		UID:        uid,
+		ResType:    mainType,
+		ResID:      mainID,
+		Resources:  resolvedResources,
+		RenderMode: resolvedRenderMode,
+		Status:     1,
+		ExpiresAt:  expiresAt,
+		Password:   pwdHash,
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
 	}
 
 	// Idempotent: revoke any existing active share before creating a new one
@@ -290,6 +380,7 @@ func (s *shareService) ShareGenerate(ctx context.Context, uid int64, vaultName s
 		Type:       mainType,
 		Token:      token,
 		IsPassword: pwdHash != "",
+		RenderMode: resolvedRenderMode,
 		ExpiresAt:  expiresAt,
 		ShortLink:  share.ShortLink,
 	}, nil
@@ -552,6 +643,7 @@ func (s *shareService) ListShares(ctx context.Context, uid int64, sortBy string,
 			ID:           share.ID,
 			UID:          share.UID,
 			Resources:    share.Resources,
+			RenderMode:   share.RenderMode,
 			Status:       share.Status,
 			ViewCount:    share.ViewCount,
 			LastViewedAt: share.LastViewedAt,
@@ -751,6 +843,43 @@ func (s *shareService) GetActiveNotePathsByVault(ctx context.Context, uid int64,
 	return paths, nil
 }
 
+// GetActiveFilePathsByVault returns active shared file paths for a vault
+// (two-step query, avoids a cross-DB JOIN). Used to mark shared .html files.
+//
+// GetActiveFilePathsByVault 返回指定 vault 下所有有效分享的文件路径（两步查询，
+// 避免跨库 JOIN）。用于标记已分享的 .html 文件。
+func (s *shareService) GetActiveFilePathsByVault(ctx context.Context, uid int64, vaultName string) ([]string, error) {
+	vault, err := s.vaultRepo.GetByName(ctx, vaultName, uid)
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 1: query active file res_ids from user_shares DB (no cross-DB JOIN)
+	// 步骤1：从 user_shares 库查出有效分享的 file res_id 列表（不做跨库 JOIN）
+	fileIDs, err := s.repo.ListActiveFileResIDs(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	if len(fileIDs) == 0 {
+		return []string{}, nil
+	}
+
+	// Step 2: batch query files from files DB, filter by vault and non-deleted
+	// 步骤2：从 files 库批量查文件，按 vault 和非删除状态过滤
+	files, err := s.fileRepo.ListByIDs(ctx, fileIDs, uid)
+	if err != nil {
+		return nil, err
+	}
+
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		if f.VaultID == vault.ID && f.Action != domain.FileActionDelete {
+			paths = append(paths, f.Path)
+		}
+	}
+	return paths, nil
+}
+
 // GetSharedNote retrieves specific shared note details
 // GetSharedNote 获取分享的单条笔记详情
 func (s *shareService) GetSharedNote(ctx context.Context, shareToken string, noteID int64, password string) (*dto.NoteDTO, error) {
@@ -802,64 +931,7 @@ func (s *shareService) GetSharedNote(ctx context.Context, shareToken string, not
 
 	// Handle Obsidian attachment embedded tags ![[...]]
 	// 处理 Obsidian 附件嵌入标签 ![[...]]
-	newContent := attachmentRegex.ReplaceAllStringFunc(noteDTO.Content, func(match string) string {
-		submatches := attachmentRegex.FindStringSubmatch(match)
-		if len(submatches) < 2 {
-			return match
-		}
-
-		inner := submatches[1]
-		rawPath := inner
-		options := ""
-
-		// Extract resource path (remove part after alias | and anchor #)
-		// 提取资源路径（移除别名 | 和锚点 # 之后的部分）
-		if idx := strings.IndexAny(inner, "|#"); idx != -1 {
-			rawPath = inner[:idx]
-			if inner[idx] == '|' {
-				options = strings.TrimSpace(inner[idx+1:])
-			}
-		}
-		rawPath = strings.TrimSpace(rawPath)
-		if rawPath == "" {
-			return match
-		}
-
-		file := fileRefs[rawPath]
-		if file == nil {
-			return match
-		}
-
-		apiUrl := buildSharedFileAPIURL(file.ID, shareToken, password)
-		lowerPath := strings.ToLower(file.Path)
-		ext := filepath.Ext(lowerPath)
-
-		isImage := strings.Contains(".png.jpg.jpeg.gif.svg.webp.bmp", ext) && ext != ""
-		isVideo := strings.Contains(".mp4.webm.ogg.mov", ext) && ext != ""
-		isAudio := strings.Contains(".mp3.wav.ogg.m4a.flac", ext) && ext != ""
-
-		if isImage {
-			width := ""
-			height := ""
-			if options != "" {
-				sizeRe := regexp.MustCompile(`^(\d+)(?:x(\d+))?`)
-				sizeMatch := sizeRe.FindStringSubmatch(options)
-				if len(sizeMatch) > 1 && sizeMatch[1] != "" {
-					width = ` width="` + sizeMatch[1] + `"`
-				}
-				if len(sizeMatch) > 2 && sizeMatch[2] != "" {
-					height = ` height="` + sizeMatch[2] + `"`
-				}
-			}
-			return `<img src="` + apiUrl + `" alt="` + rawPath + `"` + width + height + ` />`
-		} else if isVideo {
-			return `<video src="` + apiUrl + `" controls style="max-width:100%"></video>`
-		} else if isAudio {
-			return `<audio src="` + apiUrl + `" controls></audio>`
-		} else {
-			return `<a href="` + apiUrl + `" target="_blank">📎 ` + rawPath + `</a>`
-		}
-	})
+	newContent := rewriteObsidianEmbeds(noteDTO.Content, fileRefs, shareToken, password)
 	newContent = rewriteMarkdownImageLinks(newContent, fileRefs, shareToken, password)
 	newContent = rewriteHTMLImageSources(newContent, fileRefs, shareToken, password)
 	// Rewrite any inline HTML <video>/<audio>/<source> the user wrote
@@ -1174,6 +1246,80 @@ func rewriteHTMLMediaSources(content string, re *regexp.Regexp, tagName string, 
 		}
 
 		return "<" + tagName + submatches[1] + "src=" + submatches[2] + buildSharedFileAPIURL(file.ID, shareToken, password) + submatches[2] + submatches[4] + ">"
+	})
+}
+
+// rewriteObsidianEmbeds rewrites Obsidian wiki-style embeds (![[...]]) in note
+// content into HTML media tags pointing at authorized share API URLs. Resolved
+// references become <img>/<video>/<audio>/<a>; unresolved references are left
+// unchanged (returned as the original ![[...]] text) so callers can decide how
+// to handle them — e.g. the HTML render pipeline replaces them with placeholders.
+// Extracted from GetSharedNote so both the markdown viewer and the server-side
+// HTML renderer share one implementation.
+//
+// rewriteObsidianEmbeds 把笔记中的 Obsidian wiki 嵌入（![[...]]）改写为指向
+// 已授权分享 API URL 的 HTML 媒体标签。能解析的引用变为
+// <img>/<video>/<audio>/<a>；无法解析的保持原样（返回原始 ![[...]] 文本），
+// 由调用方决定后续处理（例如 HTML 渲染流程会再替换为占位提示）。从
+// GetSharedNote 中抽取，使 markdown 查看页与服务端 HTML 渲染共用同一实现。
+func rewriteObsidianEmbeds(content string, fileRefs map[string]*domain.File, shareToken string, password string) string {
+	return attachmentRegex.ReplaceAllStringFunc(content, func(match string) string {
+		submatches := attachmentRegex.FindStringSubmatch(match)
+		if len(submatches) < 2 {
+			return match
+		}
+
+		inner := submatches[1]
+		rawPath := inner
+		options := ""
+
+		// Extract resource path (remove part after alias | and anchor #)
+		// 提取资源路径（移除别名 | 和锚点 # 之后的部分）
+		if idx := strings.IndexAny(inner, "|#"); idx != -1 {
+			rawPath = inner[:idx]
+			if inner[idx] == '|' {
+				options = strings.TrimSpace(inner[idx+1:])
+			}
+		}
+		rawPath = strings.TrimSpace(rawPath)
+		if rawPath == "" {
+			return match
+		}
+
+		file := fileRefs[rawPath]
+		if file == nil {
+			return match
+		}
+
+		apiUrl := buildSharedFileAPIURL(file.ID, shareToken, password)
+		lowerPath := strings.ToLower(file.Path)
+		ext := filepath.Ext(lowerPath)
+
+		isImage := strings.Contains(".png.jpg.jpeg.gif.svg.webp.bmp", ext) && ext != ""
+		isVideo := strings.Contains(".mp4.webm.ogg.mov", ext) && ext != ""
+		isAudio := strings.Contains(".mp3.wav.ogg.m4a.flac", ext) && ext != ""
+
+		if isImage {
+			width := ""
+			height := ""
+			if options != "" {
+				sizeRe := regexp.MustCompile(`^(\d+)(?:x(\d+))?`)
+				sizeMatch := sizeRe.FindStringSubmatch(options)
+				if len(sizeMatch) > 1 && sizeMatch[1] != "" {
+					width = ` width="` + sizeMatch[1] + `"`
+				}
+				if len(sizeMatch) > 2 && sizeMatch[2] != "" {
+					height = ` height="` + sizeMatch[2] + `"`
+				}
+			}
+			return `<img src="` + apiUrl + `" alt="` + rawPath + `"` + width + height + ` />`
+		} else if isVideo {
+			return `<video src="` + apiUrl + `" controls style="max-width:100%"></video>`
+		} else if isAudio {
+			return `<audio src="` + apiUrl + `" controls></audio>`
+		} else {
+			return `<a href="` + apiUrl + `" target="_blank">📎 ` + rawPath + `</a>`
+		}
 	})
 }
 

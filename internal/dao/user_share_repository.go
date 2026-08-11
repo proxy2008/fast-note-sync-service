@@ -63,6 +63,7 @@ func (r *userShareRepository) toDomain(m *model.UserShare) *domain.UserShare {
 		ResType:      m.ResType,
 		ResID:        m.ResID,
 		Resources:    res,
+		RenderMode:   m.RenderMode,
 		Status:       m.Status,
 		ViewCount:    m.ViewCount,
 		LastViewedAt: m.LastViewedAt,
@@ -88,6 +89,7 @@ func (r *userShareRepository) toModel(d *domain.UserShare) *model.UserShare {
 		ResType:      d.ResType,
 		ResID:        d.ResID,
 		Res:          string(resBytes),
+		RenderMode:   d.RenderMode,
 		Status:       d.Status,
 		ViewCount:    d.ViewCount,
 		LastViewedAt: d.LastViewedAt,
@@ -258,6 +260,23 @@ func (r *userShareRepository) ListActiveNoteResIDs(ctx context.Context, uid int6
 	us := r.userShare(uid).UserShare
 	ms, err := us.WithContext(ctx).
 		Where(us.UID.Eq(uid), us.ResType.Eq("note"), us.Status.Eq(domain.UserShareStatusActive)).
+		Find()
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(ms))
+	for _, m := range ms {
+		ids = append(ids, m.ResID)
+	}
+	return ids, nil
+}
+
+// ListActiveFileResIDs returns file res_ids for all active shares of a user.
+// ListActiveFileResIDs 查询该用户所有有效分享中 res_type='file' 的 res_id 列表（只查 user_shares 表，无跨库 JOIN）
+func (r *userShareRepository) ListActiveFileResIDs(ctx context.Context, uid int64) ([]int64, error) {
+	us := r.userShare(uid).UserShare
+	ms, err := us.WithContext(ctx).
+		Where(us.UID.Eq(uid), us.ResType.Eq("file"), us.Status.Eq(domain.UserShareStatusActive)).
 		Find()
 	if err != nil {
 		return nil, err

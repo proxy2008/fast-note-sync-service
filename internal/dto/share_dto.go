@@ -11,9 +11,10 @@ import (
 type ShareCreateRequest struct {
 	Vault    string `json:"vault" binding:"required" example:"defaultVault"` // Vault name // 保险库名称
 	Path     string `json:"path" binding:"required" example:"ReadMe.md"`     // Resource path // 资源路径
-	PathHash string `json:"pathHash" binding:"required" example:"hash123"`   // Resource path Hash // 资源路径哈希
-	Password string `json:"password" example:"123456"`                       // Share password // 分享密码
-	ExpireAt int64  `json:"expireAt" example:"1700000000"`                   // Expiration timestamp (unix seconds); 0 or omitted means the share never expires // 过期时间戳（unix 秒）；0 或不传表示永久有效
+	PathHash  string `json:"pathHash" binding:"required" example:"hash123"`   // Resource path Hash // 资源路径哈希
+	Password  string `json:"password" example:"123456"`                       // Share password // 分享密码
+	ExpireAt  int64  `json:"expireAt" example:"1700000000"`                   // Expiration timestamp (unix seconds); 0 or omitted means the share never expires // 过期时间戳（unix 秒）；0 或不传表示永久有效
+	RenderMode string `json:"renderMode" example:"html"`                      // Render mode: md (markdown viewer, default) or html (server-rendered HTML). Forced to "html" for .html files. // 渲染模式：md（markdown 查看页，默认）或 html（服务端渲染 HTML）。.html 文件强制为 html。
 }
 
 // ShareQueryRequest Request parameters for querying a share
@@ -77,6 +78,7 @@ type ShareCreateResponse struct {
 	Type       string    `json:"type"`       // Resource type: note or file // 资源类型：笔记（note）或文件（file）
 	Token      string    `json:"token"`      // Share Token // 分享 Token
 	IsPassword bool      `json:"isPassword"` // Whether password is set // 是否设置了密码
+	RenderMode string    `json:"renderMode"` // Render mode: md or html // 渲染模式：md 或 html
 	ExpiresAt  time.Time `json:"expiresAt"`  // Expiration time // 过期时间
 	ShortLink  string    `json:"shortLink"`  // Short link // 短链
 	BaseUrl    string    `json:"baseUrl"`    // Base URL for sharing // 分享基础 URL
@@ -90,6 +92,7 @@ type ShareListItem struct {
 	Title        string              `json:"title"`        // Resource title (note title or file name) // 资源标题（笔记标题或文件名）
 	URL          string              `json:"url"`          // Share URL (path format: /id/token) // 分享 URL (路径格式: /id/token)
 	Resources    map[string][]string `json:"res"`          // Authorized resources // 资源授权列表
+	RenderMode   string              `json:"renderMode"`   // Render mode: md or html // 渲染模式：md 或 html
 	NotePath     string              `json:"notePath"`     // Note path, for frontend share filter matching // 笔记路径，用于前端分享筛选匹配
 	VaultName    string              `json:"vaultName"`    // Vault name where the note belongs // 笔记所属仓库名
 	IsPassword   bool                `json:"isPassword"`   // Whether password is set // 是否设置了密码
@@ -108,3 +111,22 @@ type ShareListItem struct {
 type ShareListResponse struct {
 	Items []*ShareListItem `json:"items"` // Share list // 分享列表
 }
+
+// HtmlRenderResult holds the server-rendered HTML share page data produced by
+// ShareService.RenderSharedHtml. It is consumed by the /share/:id/:token route
+// to branch between: an error page (NotFound), a password form (NeedPassword),
+// or the rendered sanitized HTML (HtmlBody inside a sandboxed iframe).
+//
+// HtmlRenderResult 保存服务端渲染的 HTML 分享页数据，由
+// ShareService.RenderSharedHtml 产出。/share/:id/:token 路由据此分支：
+// 错误页（NotFound）、密码表单（NeedPassword）或渲染后的已净化 HTML
+// （HtmlBody，置于沙箱 iframe 内）。
+type HtmlRenderResult struct {
+	Title        string    `json:"-"` // Page title (note title or file name) // 页面标题（笔记标题或文件名）
+	HtmlBody     string    `json:"-"` // Sanitized HTML body for sandboxed iframe srcdoc // 已净化的 HTML 正文，用于沙箱 iframe srcdoc
+	ExpiresAt    time.Time `json:"-"` // Share expiration time // 分享过期时间
+	NeedPassword bool      `json:"-"` // Share is password-protected and password not provided/invalid // 需要密码（未提供或校验失败）
+	VerifyError  bool      `json:"-"` // Password was provided but invalid (re-render form with error) // 密码已提供但校验失败（回显错误重新渲染表单）
+	NotFound     bool      `json:"-"` // Share not found / revoked / expired / token invalid // 分享不存在/已撤销/已过期/token 非法
+}
+
